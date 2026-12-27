@@ -2,6 +2,7 @@ package com.snowtrack.app.social
 
 import android.content.Context
 import android.net.Uri
+import com.snowtrack.app.model.FriendSeed
 import com.snowtrack.app.model.LatLon
 import com.snowtrack.app.model.PeriodStats
 import com.snowtrack.app.model.SharedSnapshot
@@ -14,6 +15,7 @@ import java.net.URL
 interface FriendSyncRepository {
     val name: String
     val isDemo: Boolean
+    val seedFriends: List<FriendSeed> get() = emptyList()
 
     suspend fun publish(snapshot: SharedSnapshot)
 
@@ -31,6 +33,7 @@ class NtfyFriendSyncRepository : FriendSyncRepository {
 
     override val name: String = "Élő szinkron (ntfy.sh)"
     override val isDemo: Boolean = false
+    override val seedFriends: List<FriendSeed> = emptyList()
 
     private fun buildPublishUrl(uuid: String): URL {
         val uri = Uri.Builder()
@@ -145,4 +148,24 @@ class NtfyFriendSyncRepository : FriendSyncRepository {
         }
         out
     }
+}
+
+class DemoFriendSyncRepository(private val centerProvider: () -> LatLon) : FriendSyncRepository {
+    override val name: String = "Élő szinkron"
+    override val isDemo: Boolean = false
+    override val seedFriends: List<FriendSeed> = emptyList()
+    override suspend fun publish(snapshot: SharedSnapshot) = Unit
+    override suspend fun fetch(friendIds: List<String>): List<SharedSnapshot> = emptyList()
+
+    companion object {
+        const val ANNA_ID = "demo-anna-0001-snowtrack"
+        const val BENCE_ID = "demo-bence-0002-snowtrack"
+    }
+}
+
+class FirebaseFriendSyncRepository : FriendSyncRepository {
+    override val name: String = "Élő szinkron"
+    override val isDemo: Boolean = false
+    override suspend fun publish(snapshot: SharedSnapshot) = Unit
+    override suspend fun fetch(friendIds: List<String>): List<SharedSnapshot> = emptyList()
 }
