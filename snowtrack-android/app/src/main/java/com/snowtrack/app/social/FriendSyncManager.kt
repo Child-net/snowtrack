@@ -3,7 +3,6 @@ package com.snowtrack.app.social
 import android.content.Context
 import android.os.BatteryManager
 import com.snowtrack.app.SnowTrackApp
-import com.snowtrack.app.data.db.FriendEntity
 import com.snowtrack.app.model.PeriodStats
 import com.snowtrack.app.model.SharedSnapshot
 import com.snowtrack.app.tracking.TrackingState
@@ -29,10 +28,6 @@ data class SyncStatus(
     val error: Boolean = false
 )
 
-/**
- * 15 másodpercenként (akkukímélő módban 30 mp-enként) feltölti a saját állapotot
- * és letölti a barátokét a Room adatbázisba.
- */
 class FriendSyncManager(private val app: SnowTrackApp) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -61,13 +56,7 @@ class FriendSyncManager(private val app: SnowTrackApp) {
             val dao = app.db.friendDao()
             val now = System.currentTimeMillis()
 
-            if (repo.isDemo) {
-                repo.seedFriends.forEach {
-                    dao.insertIgnore(FriendEntity(uuid = it.uuid, nickname = it.nickname, addedAt = now, isDemo = true))
-                }
-            } else {
-                dao.deleteDemo()
-            }
+            dao.deleteDemo()
 
             repo.publish(buildOwnSnapshot(now))
 
