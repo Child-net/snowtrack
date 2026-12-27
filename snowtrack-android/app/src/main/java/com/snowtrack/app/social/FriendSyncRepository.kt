@@ -1,6 +1,7 @@
 package com.snowtrack.app.social
 
 import android.content.Context
+import android.net.Uri
 import com.snowtrack.app.model.LatLon
 import com.snowtrack.app.model.PeriodStats
 import com.snowtrack.app.model.SharedSnapshot
@@ -31,6 +32,27 @@ class NtfyFriendSyncRepository : FriendSyncRepository {
     override val name: String = "Élő szinkron (ntfy.sh)"
     override val isDemo: Boolean = false
 
+    private fun buildPublishUrl(uuid: String): URL {
+        val uri = Uri.Builder()
+            .scheme("https")
+            .authority("ntfy.sh")
+            .appendPath("snowtrack_v1_$uuid")
+            .build()
+        return URL(uri.toString())
+    }
+
+    private fun buildFetchUrl(uuid: String): URL {
+        val uri = Uri.Builder()
+            .scheme("https")
+            .authority("ntfy.sh")
+            .appendPath("snowtrack_v1_$uuid")
+            .appendPath("json")
+            .appendQueryParameter("poll", "1")
+            .appendQueryParameter("since", "15m")
+            .build()
+        return URL(uri.toString())
+    }
+
     override suspend fun publish(snapshot: SharedSnapshot) = withContext(Dispatchers.IO) {
         val stats = JSONObject().apply {
             put("dayMax", snapshot.stats.dayMaxKmh)
@@ -55,8 +77,7 @@ class NtfyFriendSyncRepository : FriendSyncRepository {
             put("stats", stats)
         }
 
-        val url = URL("https://ntfy.sh{snapshot.uuid}")
-        val conn = (url.openConnection() as HttpURLConnection).apply {
+        val conn = (buildPublishUrl(snapshot.uuid).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 8_000
             readTimeout = 8_000
@@ -75,8 +96,7 @@ class NtfyFriendSyncRepository : FriendSyncRepository {
         val out = ArrayList<SharedSnapshot>()
         for (id in friendIds) {
             try {
-                val url = URL("https://ntfy.sh{id}/json?poll=1&since=15m")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
+                val conn = (buildFetchUrl(id).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 8_000
                     readTimeout = 8_000
