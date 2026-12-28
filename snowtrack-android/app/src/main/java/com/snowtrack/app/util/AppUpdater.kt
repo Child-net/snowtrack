@@ -25,7 +25,7 @@ object AppUpdater {
         if (GITHUB_REPO.contains("FELHASZNALONEV")) return
         try {
             val releaseInfo = withContext(Dispatchers.IO) {
-                val apiUrl = "https://github.com" + GITHUB_REPO + "/releases/latest"
+                val apiUrl = "https://api.github.com/repos/" + GITHUB_REPO + "/releases/latest"
                 val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     setRequestProperty("Accept", "application/vnd.github.v3+json")
