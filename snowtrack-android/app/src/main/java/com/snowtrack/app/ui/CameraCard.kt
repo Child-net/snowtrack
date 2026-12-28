@@ -48,7 +48,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Összecsukható GitUp Git2P vezérlő kártya.
+ * Összecsukható Akciókamera vezérlés vezérlő kártya.
  * Ha nincs csatlakoztatva kamera, csak egy halvány, diszkrét állapotsor látszik – hibaüzenet nélkül.
  */
 @Composable
@@ -100,7 +100,7 @@ fun CameraCard(modifier: Modifier = Modifier) {
                 Icon(Icons.Filled.Videocam, contentDescription = null, tint = statusColor, modifier = Modifier.size(28.dp))
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("GitUp Git2P kamera", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Text("Akciókamera vezérlés kamera", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     Text(statusText, fontSize = 12.sp, color = statusColor)
                 }
                 if (st.recording) {
