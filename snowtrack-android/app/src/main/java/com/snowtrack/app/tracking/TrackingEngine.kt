@@ -7,7 +7,6 @@ import com.snowtrack.app.util.GeoUtils
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.atan2
-import kotlin.math.hypot
 import kotlin.math.max
 
 object SegmentType {
@@ -65,8 +64,11 @@ class TrackingEngine(
         var refAlt = Double.NaN
 
         fun add(s: Sample, alt: Double, speedKmh: Double) {
-            if (!lastLat.isNaN() && s.speedMs >= MIN_MOVING_MS) {
-                distance += GeoUtils.haversineM(lastLat, lastLon, s.lat, s.lon)
+            if (!lastLat.isNaN() && speedKmh >= MIN_MOVING_MS * 3.6) {
+                val stepDist = GeoUtils.haversineM(lastLat, lastLon, s.lat, s.lon)
+                if (stepDist < 60.0) {
+                    distance += stepDist
+                }
             }
             lastLat = s.lat
             lastLon = s.lon
@@ -110,7 +112,7 @@ class TrackingEngine(
     }
 
     private class PendingSample(val sample: Sample, val alt: Double, val speedKmh: Double)
-    private class Impact(val time: Long, val peak: Double)
+    private class Impact(val time: Long, val peak: Double, var stoppedSince: Long = 0L)
 
     var currentType: String = SegmentType.IDLE
         private set
@@ -125,6 +127,9 @@ class TrackingEngine(
     private var sessionLowestAlt = Double.NaN
     private var peakAltInState = Double.NaN
     private var valleyAltInState = Double.NaN
+
+    private var lastValidSpeedMs = 0.0
+    private var lastValidTime = 0L
 
     private var candidate: String? = null
     private var candidateSince = 0L
@@ -168,12 +173,11 @@ class TrackingEngine(
         val vs = if (dtSec >= 3.0) (alt - head.second) / dtSec else 0.0
         lastVerticalSpeed = vs
 
-        val horizSpeedMs = if (s.speedMs.isNaN() || s.speedMs < 0) 0.0 else s.speedMs
-        val speedMs3D = if (horizSpeedMs >= MIN_MOVING_MS) hypot(horizSpeedMs, vs) else 0.0
-        val speedKmh = speedMs3D * 3.6
+        val cleanSpeedMs = filterSpeed(s)
+        val speedKmh = if (cleanSpeedMs >= MIN_MOVING_MS) cleanSpeedMs * 3.6 else 0.0
 
         val current = acc ?: Acc(SegmentType.IDLE, s.time).also { acc = it }
-        val target = classify(horizSpeedMs, alt, vs)
+        val target = classify(cleanSpeedMs, alt, vs)
 
         if (target == currentType) {
             candidate = null
@@ -194,7 +198,7 @@ class TrackingEngine(
             }
         }
 
-        checkFall(s, horizSpeedMs)
+        checkFall(s, cleanSpeedMs)
         lastSample = s
 
         listener.onPoint(
@@ -208,6 +212,32 @@ class TrackingEngine(
                 type = currentType
             )
         )
+    }
+
+    private fun filterSpeed(s: Sample): Double {
+        var rawMs = if (s.speedMs.isNaN() || s.speedMs < 0.0) 0.0 else s.speedMs
+        if (rawMs > 36.0) rawMs = lastValidSpeedMs
+
+        val prev = lastSample
+        if (prev != null && s.time > lastValidTime) {
+            val dt = (s.time - lastValidTime) / 1000.0
+            if (dt in 0.2..10.0) {
+                val distM = GeoUtils.haversineM(prev.lat, prev.lon, s.lat, s.lon)
+                val geoSpeedMs = distM / dt
+                if (rawMs > geoSpeedMs * 1.6 + 2.0) {
+                    rawMs = geoSpeedMs
+                }
+
+                val maxAllowedJump = lastValidSpeedMs + (6.5 * dt)
+                if (rawMs > maxAllowedJump) {
+                    rawMs = maxAllowedJump
+                }
+            }
+        }
+
+        lastValidSpeedMs = rawMs
+        lastValidTime = s.time
+        return rawMs
     }
 
     fun finish(endTime: Long) {
@@ -240,36 +270,47 @@ class TrackingEngine(
 
     fun onImpact(time: Long, peakMs2: Double) {
         if (currentType != SegmentType.RUN) return
-        val ls = lastSample ?: return
-        if (ls.speedMs < 3.0) return
+        // Csak nagy tempónál (> 18 km/h) és keményebb (> 6.5 g = 63.8 m/s^2) ütésnél figyelünk
+        if (lastValidSpeedMs < 5.0 || peakMs2 < 63.8) return
         pendingImpact = Impact(time, peakMs2)
     }
 
     private fun checkFall(s: Sample, speedMs: Double) {
         val imp = pendingImpact ?: return
         val dt = s.time - imp.time
-        if (dt > 7000) {
+        if (dt > 10_000) {
             pendingImpact = null
-        } else if (dt >= 1000 && speedMs < 1.5 && s.time - lastFallTime > 15_000) {
-            lastFallTime = s.time
-            pendingImpact = null
-            listener.onHighlight(
-                HighlightEntity(
-                    sessionId = sessionId,
-                    timestamp = imp.time,
-                    type = HighlightType.FALL,
-                    value = imp.peak / 9.81,
-                    label = String.format(Locale.US, "Esés – %.1f g ütközés", imp.peak / 9.81),
-                    lat = s.lat,
-                    lon = s.lon
+            return
+        }
+
+        // Csak akkor esés, ha az ütés után teljesen megálltál (< 0.6 m/s = ~2.1 km/h) és legalább 4 mp-ig fekszel
+        if (speedMs < 0.6) {
+            if (imp.stoppedSince == 0L) imp.stoppedSince = s.time
+            if (s.time - imp.stoppedSince >= 4_000 && s.time - lastFallTime > 45_000) {
+                lastFallTime = s.time
+                pendingImpact = null
+                listener.onHighlight(
+                    HighlightEntity(
+                        sessionId = sessionId,
+                        timestamp = imp.time,
+                        type = HighlightType.FALL,
+                        value = imp.peak / 9.81,
+                        label = String.format(Locale.US, "Esés – %.1f g ütközés", imp.peak / 9.81),
+                        lat = s.lat,
+                        lon = s.lon
+                    )
                 )
-            )
+            }
+        } else if (dt > 2_500 && speedMs > 2.5) {
+            // Ha az ütés után zavartalanul csúszol tovább (> 9 km/h), akkor csak bucka volt, nem esés
+            pendingImpact = null
         }
     }
 
     private fun smoothAltitude(raw: Double): Double {
-        val prev = smoothAlt
-        val next = if (prev == null) raw else prev + ALT_ALPHA * (raw - prev)
+        val prev = smoothAlt ?: return raw.also { smoothAlt = it }
+        val clamped = raw.coerceIn(prev - 5.0, prev + 5.0)
+        val next = prev + ALT_ALPHA * (clamped - prev)
         smoothAlt = next
         return next
     }
@@ -285,19 +326,14 @@ class TrackingEngine(
         return when (currentType) {
             SegmentType.LIFT -> {
                 when {
-                    // Felértél és elindultál lefelé -> azonnali csúszás
                     dropped > 6.0 && speedMs > 3.0 -> SegmentType.RUN
-                    // Ha 1.2 m/s alatt áll a lift (pl. baleset miatt megállították), a holdMs (150 mp) védi
                     speedMs < 1.2 -> SegmentType.IDLE
-                    // Vízszintesebb szakaszon is LIFT marad
                     else -> SegmentType.LIFT
                 }
             }
             SegmentType.RUN -> {
                 when {
-                    // Beszálltál a felvonóba és emelkedsz
                     climbed > 5.0 && speedMs in 1.2..4.5 -> SegmentType.LIFT
-                    // Ha megállsz (a holdMs szabályozza: lent 6 mp, fent a pályán 240 mp!)
                     speedMs < 1.2 -> SegmentType.IDLE
                     else -> SegmentType.RUN
                 }
@@ -317,9 +353,7 @@ class TrackingEngine(
         SegmentType.LIFT -> 6_000L
         else -> {
             when (currentType) {
-                // Ha a lift megáll egy esés miatt, 2.5 percig (150 mp) nem szakítja meg!
                 SegmentType.LIFT -> 150_000L
-                // Ha a pálya alján állsz meg -> 6 mp; ha fent a pályán várod a testvéred -> 4 perc (240 mp)
                 SegmentType.RUN -> if (isAtBottom(alt)) 6_000L else 240_000L
                 else -> 6_000L
             }
