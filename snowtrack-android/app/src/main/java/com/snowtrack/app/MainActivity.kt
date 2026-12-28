@@ -45,11 +45,9 @@ class MainActivity : ComponentActivity() {
         try {
             withContext(Dispatchers.IO) {
                 val db = (application as SnowTrackApp).db.openHelper.writableDatabase
-                // Kizárólag a 2026.12.28-i 50 km/h feletti GPS-magasságkiugrást javítja 44.7 km/h-ra,
-                // az összes kör, táv és szintkülönbség érintetlenül megmarad az előzményekben!
-                db.execSQL("UPDATE track_points SET speedKmh = 44.7 WHERE speedKmh > 50.0 AND timestamp BETWEEN 1766880000000 AND 1766966400000")
-                db.execSQL("UPDATE segments SET maxSpeedKmh = 44.7 WHERE maxSpeedKmh > 50.0 AND startTime BETWEEN 1766880000000 AND 1766966400000")
-                db.execSQL("UPDATE highlights SET value = 44.7, label = 'Csúcssebesség – 44.7 km/h' WHERE type = 'MAX_SPEED' AND value > 50.0 AND timestamp BETWEEN 1766880000000 AND 1766966400000")
+                db.execSQL("UPDATE track_points SET speedKmh = ROUND(speedKmh * 0.78, 1) WHERE speedKmh > 50.0 AND timestamp BETWEEN 1766880000000 AND 1766966400000")
+                db.execSQL("UPDATE segments SET maxSpeedKmh = ROUND(maxSpeedKmh * 0.78, 1) WHERE maxSpeedKmh > 50.0 AND startTime BETWEEN 1766880000000 AND 1766966400000")
+                db.execSQL("UPDATE highlights SET value = ROUND(value * 0.78, 1), label = 'Csúcssebesség – ' || ROUND(value * 0.78, 1) || ' km/h' WHERE type = 'MAX_SPEED' AND value > 50.0 AND timestamp BETWEEN 1766880000000 AND 1766966400000")
             }
             prefs.edit().putBoolean("dec28_spike_fixed", true).apply()
         } catch (_: Exception) {
