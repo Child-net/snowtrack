@@ -8,11 +8,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.lifecycleScope
 import com.snowtrack.app.social.AddOutcome
 import com.snowtrack.app.social.FriendLink
 import com.snowtrack.app.ui.AppRoot
 import com.snowtrack.app.ui.theme.SnowTrackTheme
+import com.snowtrack.app.util.AppUpdater
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -26,6 +28,9 @@ class MainActivity : ComponentActivity() {
         handleLink(intent)
         setContent {
             SnowTrackTheme {
+                LaunchedEffect(Unit) {
+                    AppUpdater.checkForUpdates(this@MainActivity)
+                }
                 AppRoot()
             }
         }
@@ -36,7 +41,6 @@ class MainActivity : ComponentActivity() {
         handleLink(intent)
     }
 
-    /** Ha a QR-kódot egy külső kamera-alkalmazás olvasta be, a snowtrack:// link ide érkezik. */
     private fun handleLink(intent: Intent?) {
         val data = intent?.dataString ?: return
         if (!data.startsWith("snowtrack://")) return

@@ -7,6 +7,7 @@ import com.snowtrack.app.util.GeoUtils
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.hypot
 import kotlin.math.max
 
 object SegmentType {
@@ -25,17 +26,10 @@ data class Sample(
     val time: Long,
     val lat: Double,
     val lon: Double,
-    /** Barométerrel kiegészített (fúzionált) tengerszint feletti magasság, méter */
     val altitude: Double,
     val speedMs: Double
 )
 
-/**
- * Tiszta Kotlin logika (Android-függőség nélkül): a GPS/barométer mintákból
- * szétválogatja a csúszást (RUN), felvonózást (LIFT) és pihenőt (IDLE),
- * szegmenseket zár le, és highlight időbélyegeket állít elő.
- * A szolgáltatás és a GPX-import is ezt használja.
- */
 class TrackingEngine(
     private val sessionId: Long,
     private val listener: Listener
@@ -128,6 +122,10 @@ class TrackingEngine(
     private var smoothAlt: Double? = null
     private val altWindow = ArrayDeque<Pair<Long, Double>>()
 
+    private var sessionLowestAlt = Double.NaN
+    private var peakAltInState = Double.NaN
+    private var valleyAltInState = Double.NaN
+
     private var candidate: String? = null
     private var candidateSince = 0L
     private var snapshot: Acc? = null
@@ -157,6 +155,10 @@ class TrackingEngine(
 
     fun process(s: Sample) {
         val alt = smoothAltitude(s.altitude)
+        if (sessionLowestAlt.isNaN() || alt < sessionLowestAlt) sessionLowestAlt = alt
+        if (peakAltInState.isNaN() || alt > peakAltInState) peakAltInState = alt
+        if (valleyAltInState.isNaN() || alt < valleyAltInState) valleyAltInState = alt
+
         altWindow.addLast(s.time to alt)
         while (altWindow.size > 1 && s.time - altWindow.first().first > VS_WINDOW_MS) {
             altWindow.removeFirst()
@@ -166,11 +168,12 @@ class TrackingEngine(
         val vs = if (dtSec >= 3.0) (alt - head.second) / dtSec else 0.0
         lastVerticalSpeed = vs
 
-        val speedMs = if (s.speedMs.isNaN() || s.speedMs < 0) 0.0 else s.speedMs
-        val speedKmh = speedMs * 3.6
+        val horizSpeedMs = if (s.speedMs.isNaN() || s.speedMs < 0) 0.0 else s.speedMs
+        val speedMs3D = if (horizSpeedMs >= MIN_MOVING_MS) hypot(horizSpeedMs, vs) else 0.0
+        val speedKmh = speedMs3D * 3.6
 
         val current = acc ?: Acc(SegmentType.IDLE, s.time).also { acc = it }
-        val target = classify(speedMs, vs)
+        val target = classify(horizSpeedMs, alt, vs)
 
         if (target == currentType) {
             candidate = null
@@ -186,12 +189,12 @@ class TrackingEngine(
             }
             pending.add(PendingSample(s, alt, speedKmh))
             current.add(s, alt, speedKmh)
-            if (s.time - candidateSince >= holdMs(target)) {
-                commitSwitch(target)
+            if (s.time - candidateSince >= holdMs(target, alt)) {
+                commitSwitch(target, alt)
             }
         }
 
-        checkFall(s, speedMs)
+        checkFall(s, horizSpeedMs)
         lastSample = s
 
         listener.onPoint(
@@ -207,7 +210,6 @@ class TrackingEngine(
         )
     }
 
-    /** A mérés végén: az aktuális szegmens lezárása. */
     fun finish(endTime: Long) {
         val a = acc ?: return
         a.endTime = max(a.endTime, endTime)
@@ -218,7 +220,6 @@ class TrackingEngine(
         pending.clear()
     }
 
-    /** Gyorsulásmérő alapú ugrás (szabadesés ideje) – csak csúszás közben számít. */
     fun onAirtime(time: Long, airtimeMs: Long) {
         if (currentType != SegmentType.RUN) return
         if (time - lastJumpTime < 4000) return
@@ -237,7 +238,6 @@ class TrackingEngine(
         )
     }
 
-    /** Erős becsapódás: ha utána hamar megáll, esésként rögzítjük. */
     fun onImpact(time: Long, peakMs2: Double) {
         if (currentType != SegmentType.RUN) return
         val ls = lastSample ?: return
@@ -274,21 +274,59 @@ class TrackingEngine(
         return next
     }
 
-    private fun classify(speedMs: Double, verticalSpeed: Double): String {
-        if (speedMs < MIN_MOVING_MS) return SegmentType.IDLE
-        if (verticalSpeed <= -0.5 && speedMs >= 2.0) return SegmentType.RUN
-        if (verticalSpeed >= 0.25 && speedMs <= 12.0) return SegmentType.LIFT
-        if (currentType == SegmentType.RUN && speedMs >= 2.5) return SegmentType.RUN
-        return SegmentType.IDLE
+    private fun isAtBottom(alt: Double): Boolean {
+        return !sessionLowestAlt.isNaN() && (alt - sessionLowestAlt) <= 20.0
     }
 
-    private fun holdMs(type: String): Long = when (type) {
-        SegmentType.RUN -> 4_000L
-        SegmentType.LIFT -> 8_000L
-        else -> 10_000L
+    private fun classify(speedMs: Double, alt: Double, verticalSpeed: Double): String {
+        val climbed = alt - valleyAltInState
+        val dropped = peakAltInState - alt
+
+        return when (currentType) {
+            SegmentType.LIFT -> {
+                when {
+                    // Felértél és elindultál lefelé -> azonnali csúszás
+                    dropped > 6.0 && speedMs > 3.0 -> SegmentType.RUN
+                    // Ha 1.2 m/s alatt áll a lift (pl. baleset miatt megállították), a holdMs (150 mp) védi
+                    speedMs < 1.2 -> SegmentType.IDLE
+                    // Vízszintesebb szakaszon is LIFT marad
+                    else -> SegmentType.LIFT
+                }
+            }
+            SegmentType.RUN -> {
+                when {
+                    // Beszálltál a felvonóba és emelkedsz
+                    climbed > 5.0 && speedMs in 1.2..4.5 -> SegmentType.LIFT
+                    // Ha megállsz (a holdMs szabályozza: lent 6 mp, fent a pályán 240 mp!)
+                    speedMs < 1.2 -> SegmentType.IDLE
+                    else -> SegmentType.RUN
+                }
+            }
+            else -> {
+                when {
+                    speedMs > 3.2 && (verticalSpeed <= -0.4 || dropped > 3.0) -> SegmentType.RUN
+                    speedMs in 1.2..4.5 && (verticalSpeed >= 0.25 || climbed > 4.0) -> SegmentType.LIFT
+                    else -> SegmentType.IDLE
+                }
+            }
+        }
     }
 
-    private fun commitSwitch(newType: String) {
+    private fun holdMs(type: String, alt: Double): Long = when (type) {
+        SegmentType.RUN -> 3_000L
+        SegmentType.LIFT -> 6_000L
+        else -> {
+            when (currentType) {
+                // Ha a lift megáll egy esés miatt, 2.5 percig (150 mp) nem szakítja meg!
+                SegmentType.LIFT -> 150_000L
+                // Ha a pálya alján állsz meg -> 6 mp; ha fent a pályán várod a testvéred -> 4 perc (240 mp)
+                SegmentType.RUN -> if (isAtBottom(alt)) 6_000L else 240_000L
+                else -> 6_000L
+            }
+        }
+    }
+
+    private fun commitSwitch(newType: String, currentAlt: Double) {
         val old = snapshot ?: acc ?: return
         old.endTime = candidateSince
         val oldType = currentType
@@ -298,6 +336,8 @@ class TrackingEngine(
         for (p in pending) fresh.add(p.sample, p.alt, p.speedKmh)
         acc = fresh
         currentType = newType
+        peakAltInState = currentAlt
+        valleyAltInState = currentAlt
         candidate = null
         snapshot = null
         pending.clear()
@@ -308,7 +348,7 @@ class TrackingEngine(
         val duration = a.endTime - a.startTime
         val keep = when (a.type) {
             SegmentType.RUN -> duration >= 10_000 && a.distance >= 30.0
-            else -> duration >= 30_000
+            else -> duration >= 25_000
         }
         if (!keep) return
 

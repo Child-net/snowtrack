@@ -23,16 +23,12 @@ data class CameraState(
     val connected: Boolean = false,
     val recording: Boolean = false,
     val busy: Boolean = false,
-    /** Diszkrét, nem hibajellegű információ (pl. "Felvétel elindítva"). */
+    val pipMode: Int = 0,
     val message: String? = null
 )
 
 /**
- * GitUp Git2P (Novatek NT96660) Wi-Fi vezérlés a 192.168.1.254 címen.
- *  - Felvétel START: cmd=2001&par=1, STOP: cmd=2001&par=0
- *  - Fotó: cmd=1001
- *  - Óraszinkron: cmd=3005 (dátum) + cmd=3006 (idő)
- * Ha a kamera nincs csatlakoztatva, nem dob hibát: csak a státusz marad "nincs kapcsolat".
+ * GitUp Git2P & GitUp G3 Duo (Novatek NT96660) Wi-Fi vezérlés a 192.168.1.254 címen.
  */
 class GitUpCameraController(private val context: Context) {
 
@@ -56,13 +52,13 @@ class GitUpCameraController(private val context: Context) {
 
     suspend fun startRecording(silent: Boolean = false): Boolean {
         val ok = send(cmd = 2001, par = "1") != null
-        publish(ok, silent, "Felvétel elindítva") { it.copy(recording = true) }
+        publish(ok, silent, "GitUp felvétel elindítva") { it.copy(recording = true) }
         return ok
     }
 
     suspend fun stopRecording(silent: Boolean = false): Boolean {
         val ok = send(cmd = 2001, par = "0") != null
-        publish(ok, silent, "Felvétel leállítva") { it.copy(recording = false) }
+        publish(ok, silent, "GitUp felvétel leállítva") { it.copy(recording = false) }
         return ok
     }
 
@@ -72,12 +68,25 @@ class GitUpCameraController(private val context: Context) {
         return ok
     }
 
+    /** GitUp G3 Duo második kamera (PIP) átváltása. */
+    suspend fun switchPipMode(): Boolean {
+        val nextMode = (_state.value.pipMode + 1) % 3
+        val ok = send(cmd = 3028, par = nextMode.toString()) != null
+        val label = when (nextMode) {
+            1 -> "G3 Duo: Hátsó/Második kamera"
+            2 -> "G3 Duo: Kép a képben (PIP)"
+            else -> "G3 Duo: Első főkamera"
+        }
+        publish(ok, false, label) { it.copy(pipMode = nextMode) }
+        return ok
+    }
+
     suspend fun syncClock(): Boolean {
         val now = Date()
         val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(now)
         val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(now)
         val ok = send(cmd = 3005, str = date) != null && send(cmd = 3006, str = time) != null
-        publish(ok, false, "Kamera órája szinkronizálva") { it }
+        publish(ok, false, "GitUp órája szinkronizálva") { it }
         return ok
     }
 
@@ -89,7 +98,7 @@ class GitUpCameraController(private val context: Context) {
                 current.copy(
                     connected = false,
                     recording = false,
-                    message = if (silent) null else "Nincs kapcsolat a kamerával (csatlakozz a GitUp Wi-Fi-hez)"
+                    message = if (silent) null else "Nincs kapcsolat a GitUp kamerával (csatlakozz a Wi-Fi-hez)"
                 )
             }
         }
@@ -122,10 +131,6 @@ class GitUpCameraController(private val context: Context) {
             }
         }
 
-    /**
-     * A kamera Wi-Fi-jének nincs internetje, ezért az Android alapból a mobiladatra
-     * terelné a forgalmat. Ezért kifejezetten a Wi-Fi hálózaton nyitjuk meg a kapcsolatot.
-     */
     private fun openConnection(url: URL): HttpURLConnection {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val wifi = wifiNetwork(cm)
